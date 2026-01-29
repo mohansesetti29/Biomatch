@@ -1,0 +1,1723 @@
+# BioMatch – Complete Project Code
+# BioMatch – Complete External Project Code
+## Project Overview
+A full-stack DNA sequence classification system with:
+- **Python/FastAPI backend** with CNN+LSTM deep learning model
+- **React/Vite frontend** for user interaction
+- **Groq LLM integration** for human-readable explanations
+Copy each file below to build the project externally.
+---
+## What You'll Receive
+## 📁 requirements.txt
+### Backend Files (Python)
+| File | Purpose |
+|------|---------|
+| `backend/main.py` | FastAPI server with CORS, `/predict` endpoint |
+| `backend/config.py` | Configuration settings (model path, DB, API keys) |
+| `backend/schemas.py` | Pydantic models for request/response validation |
+| `backend/preprocessing/encoder.py` | One-hot encoding for DNA sequences |
+| `backend/preprocessing/validator.py` | DNA validation (A, T, G, C only) |
+| `backend/model/cnn_rnn.py` | CNN + LSTM model architecture |
+| `backend/model/train.py` | Training script with synthetic data generation |
+| `backend/model/predict.py` | Prediction logic using trained model |
+| `backend/storage/database.py` | SQLite storage for predictions |
+| `backend/llm/groq_explain.py` | Groq API integration for explanations |
+| `backend/utils/helpers.py` | Utility functions |
+### Frontend Files (React/Vite)
+| File | Purpose |
+|------|---------|
+| `frontend/package.json` | Dependencies and scripts |
+| `frontend/vite.config.js` | Vite configuration |
+| `frontend/src/main.jsx` | React entry point |
+| `frontend/src/App.jsx` | Main application component |
+| `frontend/src/api.js` | Axios API client |
+| `frontend/src/index.css` | Complete styling |
+### Root Files
+| File | Purpose |
+|------|---------|
+| `requirements.txt` | Python dependencies |
+| `README.md` | Setup and run instructions |
+---
+## Key Features
+### 1. DNA Processing Pipeline
+- Validates sequences (only A, T, G, C allowed)
+- One-hot encoding with padding/truncation to fixed length
+- Real CNN + LSTM classification
+### 2. Deep Learning Model
+- Conv1D layers for pattern detection
+- MaxPooling for feature reduction
+- LSTM layer for sequential learning
+- Dense + Softmax for multi-class output
+### 3. Groq LLM Explanation
+- Uses `llama-3.1-8b-instant` model
+- Generates human-readable insights from predictions
+- Falls back gracefully if API key missing
+### 4. Persistent Storage
+- SQLite database for prediction history
+- Stores sequence, label, confidence, timestamp
+### 5. React Frontend
+- Clean biotech-themed UI
+- Real-time DNA validation
+- Results display with confidence scores
+- Prediction history panel
+---
+## How to Run (Preview)
+```bash
+# Backend
+cd backend
+pip install -r ../requirements.txt
+python model/train.py  # Train model first
+uvicorn main:app --reload
+# Frontend
+cd frontend
+npm install
+npm run dev
+```txt
+fastapi==0.104.1
+uvicorn==0.24.0
+pydantic==2.5.2
+tensorflow==2.15.0
+numpy==1.26.2
+groq==0.4.1
+python-dotenv==1.0.0
+```
+---
+## Environment Variables
+- `GROQ_API_KEY` - Your Groq API key (optional, explanations work without it)
+## 📁 backend/config.py
+```python
+import os
+from dotenv import load_dotenv
+load_dotenv()
+# Model settings
+MAX_SEQUENCE_LENGTH = 500
+NUM_CLASSES = 5
+CLASS_LABELS = ["Promoter", "Enhancer", "Coding", "Intron", "Regulatory"]
+# Paths
+MODEL_PATH = "model/dna_classifier.h5"
+DATABASE_PATH = "storage/predictions.db"
+# API Keys
+GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_MODEL = "llama-3.1-8b-instant"
+# Server
+API_HOST = "0.0.0.0"
+API_PORT = 8000
+```
+---
+## 📁 backend/schemas.py
+```python
+from pydantic import BaseModel, field_validator
+from typing import Optional
+from datetime import datetime
+import re
+class DNASequenceInput(BaseModel):
+    sequence: str
+    @field_validator('sequence')
+    @classmethod
+    def validate_dna(cls, v: str) -> str:
+        v = v.upper().strip()
+        if not v:
+            raise ValueError("DNA sequence cannot be empty")
+        if not re.match(r'^[ATGC]+$', v):
+            invalid_chars = set(re.findall(r'[^ATGC]', v))
+            raise ValueError(f"Invalid characters found: {invalid_chars}. Only A, T, G, C allowed.")
+        if len(v) < 10:
+            raise ValueError("DNA sequence must be at least 10 nucleotides long")
+        return v
+class PredictionResponse(BaseModel):
+    sequence_length: int
+    label: str
+    confidence: float
+    explanation: Optional[str] = None
+    timestamp: str
+class HealthResponse(BaseModel):
+    status: str
+    model_loaded: bool
+    database_connected: bool
+class ErrorResponse(BaseModel):
+    error: str
+    detail: Optional[str] = None
+```
+---
+## 📁 backend/preprocessing/__init__.py
+```python
+from .encoder import DNAEncoder
+from .validator import DNAValidator
+```
+---
+## 📁 backend/preprocessing/validator.py
+```python
+import re
+from typing import Tuple
+class DNAValidator:
+    """Validates DNA sequences for proper nucleotide composition."""
+    
+    VALID_NUCLEOTIDES = set('ATGC')
+    
+    @staticmethod
+    def validate(sequence: str) -> Tuple[bool, str]:
+        """
+        Validate a DNA sequence.
+        
+        Args:
+            sequence: Raw DNA sequence string
+            
+        Returns:
+            Tuple of (is_valid, message)
+        """
+        if not sequence:
+            return False, "Empty sequence provided"
+        
+        # Normalize
+        sequence = sequence.upper().strip()
+        
+        # Remove whitespace and newlines
+        sequence = re.sub(r'\s+', '', sequence)
+        
+        # Check for invalid characters
+        invalid_chars = set(sequence) - DNAValidator.VALID_NUCLEOTIDES
+        
+        if invalid_chars:
+            return False, f"Invalid nucleotides found: {invalid_chars}"
+        
+        if len(sequence) < 10:
+            return False, "Sequence too short (minimum 10 nucleotides)"
+        
+        return True, "Valid DNA sequence"
+    
+    @staticmethod
+    def clean(sequence: str) -> str:
+        """Clean and normalize a DNA sequence."""
+        sequence = sequence.upper().strip()
+        sequence = re.sub(r'\s+', '', sequence)
+        return sequence
+```
+---
+## 📁 backend/preprocessing/encoder.py
+```python
+import numpy as np
+from typing import List
+class DNAEncoder:
+    """One-hot encoding for DNA sequences."""
+    
+    NUCLEOTIDE_MAP = {
+        'A': [1, 0, 0, 0],
+        'T': [0, 1, 0, 0],
+        'G': [0, 0, 1, 0],
+        'C': [0, 0, 0, 1],
+        'N': [0.25, 0.25, 0.25, 0.25]  # Unknown nucleotide
+    }
+    
+    def __init__(self, max_length: int = 500):
+        self.max_length = max_length
+    
+    def encode_single(self, sequence: str) -> np.ndarray:
+        """
+        Encode a single DNA sequence to one-hot format.
+        
+        Args:
+            sequence: DNA sequence string (A, T, G, C only)
+            
+        Returns:
+            numpy array of shape (max_length, 4)
+        """
+        sequence = sequence.upper()
+        
+        # Truncate if too long
+        if len(sequence) > self.max_length:
+            sequence = sequence[:self.max_length]
+        
+        # Encode
+        encoded = np.zeros((self.max_length, 4), dtype=np.float32)
+        
+        for i, nucleotide in enumerate(sequence):
+            if nucleotide in self.NUCLEOTIDE_MAP:
+                encoded[i] = self.NUCLEOTIDE_MAP[nucleotide]
+        
+        return encoded
+    
+    def encode_batch(self, sequences: List[str]) -> np.ndarray:
+        """
+        Encode multiple DNA sequences.
+        
+        Args:
+            sequences: List of DNA sequence strings
+            
+        Returns:
+            numpy array of shape (n_sequences, max_length, 4)
+        """
+        encoded = np.zeros((len(sequences), self.max_length, 4), dtype=np.float32)
+        
+        for i, seq in enumerate(sequences):
+            encoded[i] = self.encode_single(seq)
+        
+        return encoded
+    
+    def decode_single(self, encoded: np.ndarray) -> str:
+        """
+        Decode one-hot encoded sequence back to string.
+        
+        Args:
+            encoded: One-hot encoded array of shape (length, 4)
+            
+        Returns:
+            DNA sequence string
+        """
+        nucleotides = ['A', 'T', 'G', 'C']
+        sequence = ""
+        
+        for position in encoded:
+            if np.sum(position) == 0:
+                break  # Padding reached
+            idx = np.argmax(position)
+            sequence += nucleotides[idx]
+        
+        return sequence
+```
+---
+## 📁 backend/model/__init__.py
+```python
+from .cnn_rnn import DNAClassifier
+from .predict import DNAPredictor
+```
+---
+## 📁 backend/model/cnn_rnn.py
+```python
+import tensorflow as tf
+from tensorflow import keras
+from tensorflow.keras import layers, Model
+class DNAClassifier:
+    """CNN + LSTM model for DNA sequence classification."""
+    
+    def __init__(self, max_length: int = 500, num_classes: int = 5):
+        self.max_length = max_length
+        self.num_classes = num_classes
+        self.model = None
+    
+    def build(self) -> Model:
+        """
+        Build the CNN + LSTM architecture.
+        
+        Architecture:
+        - Conv1D layers for local pattern detection
+        - MaxPooling for dimensionality reduction
+        - LSTM for sequential pattern learning
+        - Dense layers for classification
+        """
+        inputs = layers.Input(shape=(self.max_length, 4), name='dna_input')
+        
+        # First Conv Block - detect local patterns (motifs)
+        x = layers.Conv1D(64, kernel_size=8, activation='relu', padding='same', name='conv1')(inputs)
+        x = layers.BatchNormalization(name='bn1')(x)
+        x = layers.MaxPooling1D(pool_size=2, name='pool1')(x)
+        x = layers.Dropout(0.2, name='dropout1')(x)
+        
+        # Second Conv Block - higher-level patterns
+        x = layers.Conv1D(128, kernel_size=6, activation='relu', padding='same', name='conv2')(x)
+        x = layers.BatchNormalization(name='bn2')(x)
+        x = layers.MaxPooling1D(pool_size=2, name='pool2')(x)
+        x = layers.Dropout(0.2, name='dropout2')(x)
+        
+        # Third Conv Block - complex patterns
+        x = layers.Conv1D(256, kernel_size=4, activation='relu', padding='same', name='conv3')(x)
+        x = layers.BatchNormalization(name='bn3')(x)
+        x = layers.MaxPooling1D(pool_size=2, name='pool3')(x)
+        x = layers.Dropout(0.3, name='dropout3')(x)
+        
+        # LSTM for sequential learning
+        x = layers.Bidirectional(layers.LSTM(128, return_sequences=True, name='lstm1'), name='bilstm1')(x)
+        x = layers.Dropout(0.3, name='dropout4')(x)
+        x = layers.Bidirectional(layers.LSTM(64, return_sequences=False, name='lstm2'), name='bilstm2')(x)
+        x = layers.Dropout(0.3, name='dropout5')(x)
+        
+        # Dense classification head
+        x = layers.Dense(128, activation='relu', name='dense1')(x)
+        x = layers.BatchNormalization(name='bn4')(x)
+        x = layers.Dropout(0.4, name='dropout6')(x)
+        x = layers.Dense(64, activation='relu', name='dense2')(x)
+        
+        # Output layer
+        outputs = layers.Dense(self.num_classes, activation='softmax', name='output')(x)
+        
+        self.model = Model(inputs=inputs, outputs=outputs, name='DNAClassifier')
+        
+        return self.model
+    
+    def compile(self, learning_rate: float = 0.001):
+        """Compile the model with optimizer and loss."""
+        if self.model is None:
+            self.build()
+        
+        optimizer = keras.optimizers.Adam(learning_rate=learning_rate)
+        
+        self.model.compile(
+            optimizer=optimizer,
+            loss='categorical_crossentropy',
+            metrics=['accuracy', keras.metrics.AUC(name='auc')]
+        )
+    
+    def summary(self):
+        """Print model summary."""
+        if self.model:
+            self.model.summary()
+    
+    def save(self, path: str):
+        """Save model weights."""
+        if self.model:
+            self.model.save(path)
+    
+    def load(self, path: str):
+        """Load model weights."""
+        self.model = keras.models.load_model(path)
+        return self.model
+```
+---
+## 📁 backend/model/train.py
+```python
+import numpy as np
+import os
+import sys
+# Add parent directory to path
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from preprocessing.encoder import DNAEncoder
+from cnn_rnn import DNAClassifier
+from config import MAX_SEQUENCE_LENGTH, NUM_CLASSES, CLASS_LABELS, MODEL_PATH
+def generate_synthetic_dataset(n_samples: int = 5000, seq_length: int = 200):
+    """
+    Generate synthetic DNA sequences for training.
+    
+    Each class has characteristic patterns:
+    - Promoter: TATA box, high AT content at start
+    - Enhancer: Multiple short repeats
+    - Coding: Balanced GC content, codon structure
+    - Intron: GT...AG boundaries, high AT
+    - Regulatory: CpG islands, palindromes
+    """
+    sequences = []
+    labels = []
+    
+    np.random.seed(42)
+    nucleotides = ['A', 'T', 'G', 'C']
+    
+    samples_per_class = n_samples // NUM_CLASSES
+    
+    for class_idx in range(NUM_CLASSES):
+        for _ in range(samples_per_class):
+            if class_idx == 0:  # Promoter
+                seq = generate_promoter(seq_length)
+            elif class_idx == 1:  # Enhancer
+                seq = generate_enhancer(seq_length)
+            elif class_idx == 2:  # Coding
+                seq = generate_coding(seq_length)
+            elif class_idx == 3:  # Intron
+                seq = generate_intron(seq_length)
+            else:  # Regulatory
+                seq = generate_regulatory(seq_length)
+            
+            sequences.append(seq)
+            labels.append(class_idx)
+    
+    # Shuffle
+    indices = np.random.permutation(len(sequences))
+    sequences = [sequences[i] for i in indices]
+    labels = [labels[i] for i in indices]
+    
+    return sequences, labels
+def generate_promoter(length: int) -> str:
+    """Generate promoter-like sequence with TATA box."""
+    seq = list(''.join(np.random.choice(['A', 'T'], size=30)))  # AT-rich start
+    
+    # Insert TATA box around position 25-30
+    tata_pos = np.random.randint(20, 35)
+    tata_box = "TATAAA"
+    seq[tata_pos:tata_pos+len(tata_box)] = list(tata_box)
+    
+    # Fill rest with slight AT bias
+    remaining = length - len(seq)
+    seq.extend(np.random.choice(['A', 'T', 'G', 'C'], size=remaining, p=[0.3, 0.3, 0.2, 0.2]))
+    
+    return ''.join(seq[:length])
+def generate_enhancer(length: int) -> str:
+    """Generate enhancer-like sequence with repeats."""
+    motifs = ["GATA", "CAAT", "CACGTG", "TGAC"]
+    seq = []
+    
+    while len(seq) < length:
+        if np.random.random() < 0.3:
+            motif = np.random.choice(motifs)
+            seq.extend(list(motif))
+        else:
+            seq.append(np.random.choice(['A', 'T', 'G', 'C']))
+    
+    return ''.join(seq[:length])
+def generate_coding(length: int) -> str:
+    """Generate coding-like sequence with codon structure."""
+    codons = ["ATG", "GCT", "GAA", "TTT", "CGG", "AAA", "GGG", "CCC", "TGC", "AGT"]
+    seq = ["ATG"]  # Start codon
+    
+    while len(''.join(seq)) < length - 3:
+        seq.append(np.random.choice(codons))
+    
+    seq.append(np.random.choice(["TAA", "TAG", "TGA"]))  # Stop codon
+    
+    return ''.join(seq)[:length]
+def generate_intron(length: int) -> str:
+    """Generate intron-like sequence with GT-AG boundaries."""
+    seq = list("GT")  # 5' splice site
+    
+    # AT-rich middle
+    middle_length = length - 4
+    seq.extend(np.random.choice(['A', 'T', 'G', 'C'], size=middle_length, p=[0.35, 0.35, 0.15, 0.15]))
+    
+    seq.extend(list("AG"))  # 3' splice site
+    
+    return ''.join(seq[:length])
+def generate_regulatory(length: int) -> str:
+    """Generate regulatory sequence with CpG islands."""
+    seq = []
+    
+    while len(seq) < length:
+        if np.random.random() < 0.4:
+            seq.extend(['C', 'G'])  # CpG dinucleotide
+        else:
+            seq.append(np.random.choice(['A', 'T', 'G', 'C']))
+    
+    return ''.join(seq[:length])
+def train_model():
+    """Main training function."""
+    print("=" * 60)
+    print("BioMatch - DNA Classifier Training")
+    print("=" * 60)
+    
+    # Generate dataset
+    print("\n[1/4] Generating synthetic DNA dataset...")
+    sequences, labels = generate_synthetic_dataset(n_samples=5000, seq_length=200)
+    print(f"      Generated {len(sequences)} sequences")
+    
+    # Encode sequences
+    print("\n[2/4] Encoding sequences (one-hot)...")
+    encoder = DNAEncoder(max_length=MAX_SEQUENCE_LENGTH)
+    X = encoder.encode_batch(sequences)
+    y = np.eye(NUM_CLASSES)[labels]  # One-hot encode labels
+    print(f"      X shape: {X.shape}")
+    print(f"      y shape: {y.shape}")
+    
+    # Split data
+    split_idx = int(0.8 * len(X))
+    X_train, X_val = X[:split_idx], X[split_idx:]
+    y_train, y_val = y[:split_idx], y[split_idx:]
+    
+    # Build model
+    print("\n[3/4] Building CNN + LSTM model...")
+    classifier = DNAClassifier(max_length=MAX_SEQUENCE_LENGTH, num_classes=NUM_CLASSES)
+    classifier.build()
+    classifier.compile(learning_rate=0.001)
+    classifier.summary()
+    
+    # Train
+    print("\n[4/4] Training model...")
+    
+    callbacks = [
+        tf.keras.callbacks.EarlyStopping(
+            monitor='val_loss',
+            patience=5,
+            restore_best_weights=True
+        ),
+        tf.keras.callbacks.ReduceLROnPlateau(
+            monitor='val_loss',
+            factor=0.5,
+            patience=3
+        )
+    ]
+    
+    history = classifier.model.fit(
+        X_train, y_train,
+        validation_data=(X_val, y_val),
+        epochs=30,
+        batch_size=32,
+        callbacks=callbacks,
+        verbose=1
+    )
+    
+    # Save model
+    os.makedirs(os.path.dirname(MODEL_PATH), exist_ok=True)
+    classifier.save(MODEL_PATH)
+    print(f"\n✓ Model saved to: {MODEL_PATH}")
+    
+    # Final evaluation
+    val_loss, val_acc, val_auc = classifier.model.evaluate(X_val, y_val, verbose=0)
+    print(f"\n{'=' * 60}")
+    print(f"Training Complete!")
+    print(f"Validation Accuracy: {val_acc:.4f}")
+    print(f"Validation AUC: {val_auc:.4f}")
+    print(f"{'=' * 60}")
+if __name__ == "__main__":
+    import tensorflow as tf
+    train_model()
+```
+---
+## 📁 backend/model/predict.py
+```python
+import numpy as np
+import os
+import sys
+from typing import Tuple, Optional
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from tensorflow import keras
+from preprocessing.encoder import DNAEncoder
+from preprocessing.validator import DNAValidator
+from config import MAX_SEQUENCE_LENGTH, MODEL_PATH, CLASS_LABELS
+class DNAPredictor:
+    """Handles DNA sequence prediction using trained model."""
+    
+    def __init__(self):
+        self.model = None
+        self.encoder = DNAEncoder(max_length=MAX_SEQUENCE_LENGTH)
+        self.validator = DNAValidator()
+        self.class_labels = CLASS_LABELS
+    
+    def load_model(self, path: str = MODEL_PATH) -> bool:
+        """Load the trained model."""
+        try:
+            if os.path.exists(path):
+                self.model = keras.models.load_model(path)
+                return True
+            return False
+        except Exception as e:
+            print(f"Error loading model: {e}")
+            return False
+    
+    def predict(self, sequence: str) -> Tuple[str, float, np.ndarray]:
+        """
+        Predict the class of a DNA sequence.
+        
+        Args:
+            sequence: DNA sequence string
+            
+        Returns:
+            Tuple of (label, confidence, all_probabilities)
+        """
+        if self.model is None:
+            raise RuntimeError("Model not loaded. Call load_model() first.")
+        
+        # Validate
+        is_valid, message = self.validator.validate(sequence)
+        if not is_valid:
+            raise ValueError(message)
+        
+        # Clean and encode
+        sequence = self.validator.clean(sequence)
+        encoded = self.encoder.encode_single(sequence)
+        encoded = np.expand_dims(encoded, axis=0)  # Add batch dimension
+        
+        # Predict
+        probabilities = self.model.predict(encoded, verbose=0)[0]
+        
+        # Get top prediction
+        top_idx = np.argmax(probabilities)
+        label = self.class_labels[top_idx]
+        confidence = float(probabilities[top_idx])
+        
+        return label, confidence, probabilities
+    
+    def predict_batch(self, sequences: list) -> list:
+        """Predict classes for multiple sequences."""
+        results = []
+        for seq in sequences:
+            try:
+                label, conf, probs = self.predict(seq)
+                results.append({
+                    'sequence_length': len(seq),
+                    'label': label,
+                    'confidence': conf,
+                    'all_probabilities': {
+                        self.class_labels[i]: float(probs[i])
+                        for i in range(len(self.class_labels))
+                    }
+                })
+            except Exception as e:
+                results.append({'error': str(e)})
+        
+        return results
+```
+---
+## 📁 backend/storage/__init__.py
+```python
+from .database import PredictionDatabase
+```
+---
+## 📁 backend/storage/database.py
+```python
+import sqlite3
+import os
+from datetime import datetime
+from typing import List, Dict, Optional
+from config import DATABASE_PATH
+class PredictionDatabase:
+    """SQLite database for storing prediction history."""
+    
+    def __init__(self, db_path: str = DATABASE_PATH):
+        self.db_path = db_path
+        os.makedirs(os.path.dirname(db_path), exist_ok=True)
+        self._init_db()
+    
+    def _init_db(self):
+        """Initialize database schema."""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            CREATE TABLE IF NOT EXISTS predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                sequence TEXT NOT NULL,
+                sequence_length INTEGER NOT NULL,
+                label TEXT NOT NULL,
+                confidence REAL NOT NULL,
+                explanation TEXT,
+                timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
+            )
+        ''')
+        
+        cursor.execute('''
+            CREATE INDEX IF NOT EXISTS idx_timestamp 
+            ON predictions(timestamp DESC)
+        ''')
+        
+        conn.commit()
+        conn.close()
+    
+    def save_prediction(
+        self,
+        sequence: str,
+        label: str,
+        confidence: float,
+        explanation: Optional[str] = None
+    ) -> int:
+        """Save a prediction to the database."""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            INSERT INTO predictions (sequence, sequence_length, label, confidence, explanation)
+            VALUES (?, ?, ?, ?, ?)
+        ''', (sequence, len(sequence), label, confidence, explanation))
+        
+        prediction_id = cursor.lastrowid
+        conn.commit()
+        conn.close()
+        
+        return prediction_id
+    
+    def get_recent_predictions(self, limit: int = 10) -> List[Dict]:
+        """Get recent predictions."""
+        conn = sqlite3.connect(self.db_path)
+        conn.row_factory = sqlite3.Row
+        cursor = conn.cursor()
+        
+        cursor.execute('''
+            SELECT id, sequence_length, label, confidence, explanation, timestamp
+            FROM predictions
+            ORDER BY timestamp DESC
+            LIMIT ?
+        ''', (limit,))
+        
+        results = [dict(row) for row in cursor.fetchall()]
+        conn.close()
+        
+        return results
+    
+    def get_statistics(self) -> Dict:
+        """Get prediction statistics."""
+        conn = sqlite3.connect(self.db_path)
+        cursor = conn.cursor()
+        
+        cursor.execute('SELECT COUNT(*) FROM predictions')
+        total = cursor.fetchone()[0]
+        
+        cursor.execute('''
+            SELECT label, COUNT(*) as count, AVG(confidence) as avg_confidence
+            FROM predictions
+            GROUP BY label
+        ''')
+        
+        by_label = {row[0]: {'count': row[1], 'avg_confidence': row[2]} 
+                    for row in cursor.fetchall()}
+        
+        conn.close()
+        
+        return {'total_predictions': total, 'by_label': by_label}
+    
+    def is_connected(self) -> bool:
+        """Check database connection."""
+        try:
+            conn = sqlite3.connect(self.db_path)
+            conn.execute('SELECT 1')
+            conn.close()
+            return True
+        except:
+            return False
+```
+---
+## 📁 backend/llm/__init__.py
+```python
+from .groq_explain import GroqExplainer
+```
+---
+## 📁 backend/llm/groq_explain.py
+```python
+import os
+from typing import Optional
+from groq import Groq
+from config import GROQ_API_KEY, GROQ_MODEL
+class GroqExplainer:
+    """
+    Generates human-readable explanations using Groq LLM.
+    
+    IMPORTANT: The LLM only receives prediction metadata, NOT raw DNA.
+    This ensures the LLM explains results without performing classification.
+    """
+    
+    def __init__(self, api_key: Optional[str] = None):
+        self.api_key = api_key or GROQ_API_KEY
+        self.client = None
+        self.model = GROQ_MODEL
+        
+        if self.api_key:
+            try:
+                self.client = Groq(api_key=self.api_key)
+            except Exception as e:
+                print(f"Warning: Could not initialize Groq client: {e}")
+    
+    def is_available(self) -> bool:
+        """Check if Groq API is available."""
+        return self.client is not None
+    
+    def explain(
+        self,
+        label: str,
+        confidence: float,
+        sequence_length: int
+    ) -> Optional[str]:
+        """
+        Generate an explanation for a DNA classification result.
+        
+        Args:
+            label: Predicted class label
+            confidence: Confidence score (0-1)
+            sequence_length: Length of the DNA sequence
+            
+        Returns:
+            Human-readable explanation or None if unavailable
+        """
+        if not self.is_available():
+            return None
+        
+        prompt = f"""You are a molecular biology expert. Explain a DNA sequence classification result to a scientist.
+Classification Result:
+- Predicted Type: {label}
+- Confidence: {confidence:.1%}
+- Sequence Length: {sequence_length} nucleotides
+Provide a brief (2-3 sentences) explanation of:
+1. What this classification means biologically
+2. What the confidence level suggests
+3. Potential biological significance
+Keep your response concise and scientifically accurate. Do not speculate about the actual sequence content."""
+        try:
+            response = self.client.chat.completions.create(
+                model=self.model,
+                messages=[
+                    {
+                        "role": "system",
+                        "content": "You are a molecular biology expert providing clear, accurate explanations of DNA classification results. Be concise and scientifically precise."
+                    },
+                    {
+                        "role": "user",
+                        "content": prompt
+                    }
+                ],
+                max_tokens=200,
+                temperature=0.3
+            )
+            
+            return response.choices[0].message.content.strip()
+            
+        except Exception as e:
+            print(f"Groq API error: {e}")
+            return None
+    
+    def generate_fallback_explanation(
+        self,
+        label: str,
+        confidence: float
+    ) -> str:
+        """Generate a basic explanation without LLM."""
+        explanations = {
+            "Promoter": "This sequence shows characteristics of a promoter region, which initiates gene transcription.",
+            "Enhancer": "This sequence appears to be an enhancer element that can increase gene expression.",
+            "Coding": "This sequence has features consistent with a protein-coding region (exon).",
+            "Intron": "This sequence matches the pattern of an intronic region within a gene.",
+            "Regulatory": "This sequence shows regulatory element characteristics that control gene expression."
+        }
+        
+        base = explanations.get(label, "This sequence has been classified based on its nucleotide patterns.")
+        
+        if confidence > 0.9:
+            confidence_note = "The high confidence suggests strong pattern matching."
+        elif confidence > 0.7:
+            confidence_note = "The moderate confidence indicates good pattern recognition."
+        else:
+            confidence_note = "The lower confidence suggests the sequence may have mixed characteristics."
+        
+        return f"{base} {confidence_note}"
+```
+---
+## 📁 backend/utils/__init__.py
+```python
+from .helpers import format_sequence, calculate_gc_content
+```
+---
+## 📁 backend/utils/helpers.py
+```python
+from typing import Dict
+from datetime import datetime
+def format_sequence(sequence: str, line_length: int = 60) -> str:
+    """Format a DNA sequence with line breaks for display."""
+    return '\n'.join([
+        sequence[i:i+line_length] 
+        for i in range(0, len(sequence), line_length)
+    ])
+def calculate_gc_content(sequence: str) -> float:
+    """Calculate GC content of a DNA sequence."""
+    sequence = sequence.upper()
+    gc_count = sequence.count('G') + sequence.count('C')
+    return gc_count / len(sequence) if sequence else 0.0
+def get_timestamp() -> str:
+    """Get current timestamp in ISO format."""
+    return datetime.utcnow().isoformat() + "Z"
+def truncate_sequence(sequence: str, max_display: int = 50) -> str:
+    """Truncate sequence for display purposes."""
+    if len(sequence) <= max_display:
+        return sequence
+    return f"{sequence[:max_display//2]}...{sequence[-max_display//2:]}"
+```
+---
+## 📁 backend/main.py
+```python
+import os
+import sys
+from datetime import datetime
+from contextlib import asynccontextmanager
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+# Add backend to path
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from config import MODEL_PATH, API_HOST, API_PORT
+from schemas import DNASequenceInput, PredictionResponse, HealthResponse, ErrorResponse
+from model.predict import DNAPredictor
+from storage.database import PredictionDatabase
+from llm.groq_explain import GroqExplainer
+from utils.helpers import get_timestamp
+# Global instances
+predictor = DNAPredictor()
+database = PredictionDatabase()
+explainer = GroqExplainer()
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Load model on startup."""
+    print("Loading DNA classifier model...")
+    if predictor.load_model():
+        print("✓ Model loaded successfully")
+    else:
+        print("⚠ Warning: Model not found. Run train.py first.")
+    yield
+    print("Shutting down...")
+app = FastAPI(
+    title="BioMatch API",
+    description="AI-Powered DNA Sequence Classification System",
+    version="1.0.0",
+    lifespan=lifespan
+)
+# CORS for React frontend
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+@app.get("/", response_model=HealthResponse)
+async def health_check():
+    """Health check endpoint."""
+    return HealthResponse(
+        status="healthy",
+        model_loaded=predictor.model is not None,
+        database_connected=database.is_connected()
+    )
+@app.post("/predict", response_model=PredictionResponse)
+async def predict_sequence(request: DNASequenceInput):
+    """
+    Classify a DNA sequence.
+    
+    - **sequence**: DNA sequence containing only A, T, G, C
+    
+    Returns classification label, confidence, and optional LLM explanation.
+    """
+    if predictor.model is None:
+        raise HTTPException(
+            status_code=503,
+            detail="Model not loaded. Please train the model first."
+        )
+    
+    try:
+        # Predict
+        label, confidence, _ = predictor.predict(request.sequence)
+        
+        # Get explanation
+        if explainer.is_available():
+            explanation = explainer.explain(label, confidence, len(request.sequence))
+        else:
+            explanation = explainer.generate_fallback_explanation(label, confidence)
+        
+        timestamp = get_timestamp()
+        
+        # Save to database
+        database.save_prediction(
+            sequence=request.sequence,
+            label=label,
+            confidence=confidence,
+            explanation=explanation
+        )
+        
+        return PredictionResponse(
+            sequence_length=len(request.sequence),
+            label=label,
+            confidence=round(confidence, 4),
+            explanation=explanation,
+            timestamp=timestamp
+        )
+        
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Prediction error: {str(e)}")
+@app.get("/history")
+async def get_history(limit: int = 10):
+    """Get recent prediction history."""
+    return database.get_recent_predictions(limit)
+@app.get("/stats")
+async def get_stats():
+    """Get prediction statistics."""
+    return database.get_statistics()
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host=API_HOST, port=API_PORT)
+```
+---
+## 📁 frontend/package.json
+```json
+{
+  "name": "biomatch-frontend",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "axios": "^1.6.2"
+  },
+  "devDependencies": {
+    "@types/react": "^18.2.43",
+    "@types/react-dom": "^18.2.17",
+    "@vitejs/plugin-react": "^4.2.1",
+    "vite": "^5.0.8"
+  }
+}
+```
+---
+## 📁 frontend/vite.config.js
+```javascript
+import { defineConfig } from 'vite'
+import react from '@vitejs/plugin-react'
+export default defineConfig({
+  plugins: [react()],
+  server: {
+    port: 5173,
+    proxy: {
+      '/api': {
+        target: 'http://localhost:8000',
+        changeOrigin: true,
+        rewrite: (path) => path.replace(/^\/api/, '')
+      }
+    }
+  }
+})
+```
+---
+## 📁 frontend/index.html
+```html
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/dna.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BioMatch - DNA Sequence Classifier</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.jsx"></script>
+  </body>
+</html>
+```
+---
+## 📁 frontend/src/main.jsx
+```jsx
+import React from 'react'
+import ReactDOM from 'react-dom/client'
+import App from './App.jsx'
+import './index.css'
+ReactDOM.createRoot(document.getElementById('root')).render(
+  <React.StrictMode>
+    <App />
+  </React.StrictMode>,
+)
+```
+---
+## 📁 frontend/src/api.js
+```javascript
+import axios from 'axios';
+const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
+const api = axios.create({
+  baseURL: API_BASE_URL,
+  headers: {
+    'Content-Type': 'application/json',
+  },
+  timeout: 30000,
+});
+export const predictSequence = async (sequence) => {
+  try {
+    const response = await api.post('/predict', { sequence });
+    return { success: true, data: response.data };
+  } catch (error) {
+    const message = error.response?.data?.detail || error.message || 'Prediction failed';
+    return { success: false, error: message };
+  }
+};
+export const getHistory = async (limit = 10) => {
+  try {
+    const response = await api.get(`/history?limit=${limit}`);
+    return { success: true, data: response.data };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+};
+export const getStats = async () => {
+  try {
+    const response = await api.get('/stats');
+    return { success: true, data: response.data };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+};
+export const healthCheck = async () => {
+  try {
+    const response = await api.get('/');
+    return { success: true, data: response.data };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+};
+export default api;
+```
+---
+## 📁 frontend/src/App.jsx
+```jsx
+import React, { useState, useEffect } from 'react';
+import { predictSequence, getHistory, healthCheck } from './api';
+const EXAMPLE_SEQUENCES = {
+  promoter: "ATATATAAATGGCTAGCTGATCGATCGATCGTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTA",
+  enhancer: "GATAGATACAATGATACGTCGATACGTGATAGATACAATCGTACGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCGATCG",
+  coding: "ATGGCTGAAAATTTTCGGAAAGGGCCCATGGCTGAAAATTTTCGGAAAGGGCCCATGGCTGAAAATTTTCGGAAAGGGCCCATGGCTGAAAATTGA"
+};
+function App() {
+  const [sequence, setSequence] = useState('');
+  const [result, setResult] = useState(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [history, setHistory] = useState([]);
+  const [serverStatus, setServerStatus] = useState('checking');
+  useEffect(() => {
+    checkServer();
+    loadHistory();
+  }, []);
+  const checkServer = async () => {
+    const response = await healthCheck();
+    setServerStatus(response.success ? 'connected' : 'disconnected');
+  };
+  const loadHistory = async () => {
+    const response = await getHistory(5);
+    if (response.success) {
+      setHistory(response.data);
+    }
+  };
+  const validateSequence = (seq) => {
+    return /^[ATGCatgc]*$/.test(seq);
+  };
+  const handleSequenceChange = (e) => {
+    const value = e.target.value.toUpperCase();
+    if (validateSequence(value) || value === '') {
+      setSequence(value);
+      setError('');
+    } else {
+      setError('Only A, T, G, C characters are allowed');
+    }
+  };
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    
+    if (sequence.length < 10) {
+      setError('Sequence must be at least 10 nucleotides');
+      return;
+    }
+    setLoading(true);
+    setError('');
+    setResult(null);
+    const response = await predictSequence(sequence);
+    
+    if (response.success) {
+      setResult(response.data);
+      loadHistory();
+    } else {
+      setError(response.error);
+    }
+    
+    setLoading(false);
+  };
+  const loadExample = (type) => {
+    setSequence(EXAMPLE_SEQUENCES[type]);
+    setError('');
+    setResult(null);
+  };
+  const getConfidenceColor = (confidence) => {
+    if (confidence >= 0.9) return '#10b981';
+    if (confidence >= 0.7) return '#f59e0b';
+    return '#ef4444';
+  };
+  return (
+    <div className="app">
+      <header className="header">
+        <div className="logo">
+          <span className="dna-icon">🧬</span>
+          <h1>BioMatch</h1>
+        </div>
+        <p className="tagline">AI-Powered DNA Sequence Classification</p>
+        <div className={`status ${serverStatus}`}>
+          <span className="status-dot"></span>
+          {serverStatus === 'connected' ? 'API Connected' : 
+           serverStatus === 'checking' ? 'Checking...' : 'API Disconnected'}
+        </div>
+      </header>
+      <main className="main">
+        <section className="input-section">
+          <h2>Enter DNA Sequence</h2>
+          
+          <div className="examples">
+            <span>Try examples:</span>
+            <button onClick={() => loadExample('promoter')}>Promoter</button>
+            <button onClick={() => loadExample('enhancer')}>Enhancer</button>
+            <button onClick={() => loadExample('coding')}>Coding</button>
+          </div>
+          <form onSubmit={handleSubmit}>
+            <textarea
+              value={sequence}
+              onChange={handleSequenceChange}
+              placeholder="Paste your DNA sequence here (A, T, G, C only)..."
+              rows={6}
+              spellCheck={false}
+            />
+            
+            <div className="sequence-info">
+              <span>{sequence.length} nucleotides</span>
+              {sequence.length >= 10 && (
+                <span className="valid">✓ Valid length</span>
+              )}
+            </div>
+            {error && <div className="error-message">{error}</div>}
+            <button 
+              type="submit" 
+              className="submit-btn"
+              disabled={loading || sequence.length < 10 || serverStatus !== 'connected'}
+            >
+              {loading ? (
+                <>
+                  <span className="spinner"></span>
+                  Analyzing...
+                </>
+              ) : (
+                'Classify Sequence'
+              )}
+            </button>
+          </form>
+        </section>
+        {result && (
+          <section className="result-section">
+            <h2>Classification Result</h2>
+            
+            <div className="result-card">
+              <div className="result-header">
+                <span className="label-badge">{result.label}</span>
+                <span 
+                  className="confidence"
+                  style={{ color: getConfidenceColor(result.confidence) }}
+                >
+                  {(result.confidence * 100).toFixed(1)}% confidence
+                </span>
+              </div>
+              
+              <div className="result-meta">
+                <span>📏 {result.sequence_length} bp</span>
+                <span>🕐 {new Date(result.timestamp).toLocaleTimeString()}</span>
+              </div>
+              {result.explanation && (
+                <div className="explanation">
+                  <h4>🔬 Analysis</h4>
+                  <p>{result.explanation}</p>
+                </div>
+              )}
+            </div>
+          </section>
+        )}
+        {history.length > 0 && (
+          <section className="history-section">
+            <h2>Recent Classifications</h2>
+            <div className="history-list">
+              {history.map((item, index) => (
+                <div key={index} className="history-item">
+                  <span className="history-label">{item.label}</span>
+                  <span className="history-confidence">
+                    {(item.confidence * 100).toFixed(0)}%
+                  </span>
+                  <span className="history-length">{item.sequence_length} bp</span>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </main>
+      <footer className="footer">
+        <p>BioMatch v1.0 • CNN + LSTM Deep Learning • Groq LLM Explanations</p>
+      </footer>
+    </div>
+  );
+}
+export default App;
+```
+---
+## 📁 frontend/src/index.css
+```css
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+:root {
+  --bg-primary: #0a0f1c;
+  --bg-secondary: #111827;
+  --bg-card: #1f2937;
+  --text-primary: #f9fafb;
+  --text-secondary: #9ca3af;
+  --accent: #06b6d4;
+  --accent-glow: rgba(6, 182, 212, 0.3);
+  --success: #10b981;
+  --warning: #f59e0b;
+  --error: #ef4444;
+  --border: #374151;
+}
+body {
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  background: var(--bg-primary);
+  color: var(--text-primary);
+  line-height: 1.6;
+  min-height: 100vh;
+}
+.app {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 2rem 1.5rem;
+}
+/* Header */
+.header {
+  text-align: center;
+  margin-bottom: 3rem;
+}
+.logo {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.75rem;
+  margin-bottom: 0.5rem;
+}
+.dna-icon {
+  font-size: 2.5rem;
+}
+.logo h1 {
+  font-size: 2.5rem;
+  font-weight: 700;
+  background: linear-gradient(135deg, var(--accent), #a855f7);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+}
+.tagline {
+  color: var(--text-secondary);
+  font-size: 1.1rem;
+}
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 1rem;
+  padding: 0.5rem 1rem;
+  background: var(--bg-card);
+  border-radius: 9999px;
+  font-size: 0.875rem;
+}
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.status.connected .status-dot {
+  background: var(--success);
+  box-shadow: 0 0 8px var(--success);
+}
+.status.disconnected .status-dot {
+  background: var(--error);
+}
+/* Main */
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: 2rem;
+}
+section {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  padding: 1.5rem;
+}
+section h2 {
+  font-size: 1.25rem;
+  margin-bottom: 1rem;
+  color: var(--text-primary);
+}
+/* Input Section */
+.examples {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+.examples span {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+.examples button {
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  color: var(--text-primary);
+  padding: 0.375rem 0.75rem;
+  border-radius: 0.5rem;
+  font-size: 0.875rem;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.examples button:hover {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+textarea {
+  width: 100%;
+  background: var(--bg-card);
+  border: 1px solid var(--border);
+  border-radius: 0.75rem;
+  color: var(--text-primary);
+  padding: 1rem;
+  font-family: 'Fira Code', 'Monaco', monospace;
+  font-size: 0.9rem;
+  resize: vertical;
+  transition: border-color 0.2s;
+}
+textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-glow);
+}
+textarea::placeholder {
+  color: var(--text-secondary);
+}
+.sequence-info {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--text-secondary);
+}
+.sequence-info .valid {
+  color: var(--success);
+}
+.error-message {
+  background: rgba(239, 68, 68, 0.1);
+  border: 1px solid var(--error);
+  color: var(--error);
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  margin-top: 1rem;
+  font-size: 0.875rem;
+}
+.submit-btn {
+  width: 100%;
+  background: linear-gradient(135deg, var(--accent), #0891b2);
+  color: white;
+  border: none;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+  margin-top: 1rem;
+  transition: all 0.2s;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+}
+.submit-btn:hover:not(:disabled) {
+  transform: translateY(-2px);
+  box-shadow: 0 4px 20px var(--accent-glow);
+}
+.submit-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.spinner {
+  width: 20px;
+  height: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.3);
+  border-top-color: white;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+@keyframes spin {
+  to { transform: rotate(360deg); }
+}
+/* Result Section */
+.result-card {
+  background: var(--bg-card);
+  border-radius: 0.75rem;
+  padding: 1.5rem;
+}
+.result-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 1rem;
+}
+.label-badge {
+  background: linear-gradient(135deg, var(--accent), #a855f7);
+  padding: 0.5rem 1.25rem;
+  border-radius: 9999px;
+  font-weight: 600;
+  font-size: 1.1rem;
+}
+.confidence {
+  font-size: 1.5rem;
+  font-weight: 700;
+}
+.result-meta {
+  display: flex;
+  gap: 1.5rem;
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  margin-bottom: 1rem;
+  padding-bottom: 1rem;
+  border-bottom: 1px solid var(--border);
+}
+.explanation {
+  background: rgba(6, 182, 212, 0.05);
+  border-left: 3px solid var(--accent);
+  padding: 1rem;
+  border-radius: 0 0.5rem 0.5rem 0;
+}
+.explanation h4 {
+  color: var(--accent);
+  font-size: 0.875rem;
+  margin-bottom: 0.5rem;
+}
+.explanation p {
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  line-height: 1.7;
+}
+/* History Section */
+.history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 1rem;
+  background: var(--bg-card);
+  border-radius: 0.5rem;
+}
+.history-label {
+  background: var(--bg-primary);
+  padding: 0.25rem 0.75rem;
+  border-radius: 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 500;
+}
+.history-confidence {
+  color: var(--accent);
+  font-weight: 600;
+}
+.history-length {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  margin-left: auto;
+}
+/* Footer */
+.footer {
+  text-align: center;
+  margin-top: 3rem;
+  padding-top: 2rem;
+  border-top: 1px solid var(--border);
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+}
+/* Responsive */
+@media (max-width: 640px) {
+  .app {
+    padding: 1rem;
+  }
+  
+  .logo h1 {
+    font-size: 2rem;
+  }
+  
+  .result-header {
+    flex-direction: column;
+    gap: 0.75rem;
+    text-align: center;
+  }
+}
+```
+---
+## 📁 README.md
+```markdown
+# BioMatch - AI-Powered DNA Sequence Classification
+A full-stack DNA classification system using CNN+LSTM deep learning with Groq LLM explanations.
+## Quick Start
+### 1. Backend Setup
+```bash
+# Navigate to backend
+cd backend
+# Install dependencies
+pip install -r ../requirements.txt
+# Train the model (generates synthetic data)
+python model/train.py
+# Start the API server
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+### 2. Frontend Setup
+```bash
+# Navigate to frontend
+cd frontend
+# Install dependencies
+npm install
+# Start development server
+npm run dev
+```
+### 3. Environment Variables (Optional)
+Create `.env` in the backend folder:
+```
+GROQ_API_KEY=your_groq_api_key_here
+```
+The system works without Groq - it will use fallback explanations.
+## API Endpoints
+| Endpoint | Method | Description |
+|----------|--------|-------------|
+| `/` | GET | Health check |
+| `/predict` | POST | Classify DNA sequence |
+| `/history` | GET | Get recent predictions |
+| `/stats` | GET | Get prediction statistics |
+## Example Request
+```bash
+curl -X POST http://localhost:8000/predict \
+  -H "Content-Type: application/json" \
+  -d '{"sequence": "ATATATAAATGGCTAGCTGATCGATCGATCGTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTAGCTA"}'
+```
+## Classification Labels
+- **Promoter** - Gene transcription initiation regions
+- **Enhancer** - Gene expression enhancement elements
+- **Coding** - Protein-coding exon regions
+- **Intron** - Non-coding intronic regions
+- **Regulatory** - Gene expression regulatory elements
+## Architecture
+- **Frontend**: React + Vite + Axios
+- **Backend**: FastAPI + TensorFlow/Keras
+- **Model**: CNN + Bidirectional LSTM
+- **Storage**: SQLite
+- **LLM**: Groq (llama-3.1-8b-instant)
+## License
+MIT
+```
+---
+## Project Structure Summary
+```
+biomatch/
+├── backend/
+│   ├── main.py                 # FastAPI server
+│   ├── config.py               # Configuration
+│   ├── schemas.py              # Pydantic models
+│   ├── preprocessing/
+│   │   ├── __init__.py
+│   │   ├── encoder.py          # One-hot encoding
+│   │   └── validator.py        # DNA validation
+│   ├── model/
+│   │   ├── __init__.py
+│   │   ├── cnn_rnn.py          # Model architecture
+│   │   ├── train.py            # Training script
+│   │   └── predict.py          # Prediction logic
+│   ├── storage/
+│   │   ├── __init__.py
+│   │   └── database.py         # SQLite storage
+│   ├── llm/
+│   │   ├── __init__.py
+│   │   └── groq_explain.py     # Groq integration
+│   └── utils/
+│       ├── __init__.py
+│       └── helpers.py          # Utilities
+├── frontend/
+│   ├── package.json
+│   ├── vite.config.js
+│   ├── index.html
+│   └── src/
+│       ├── main.jsx
+│       ├── App.jsx
+│       ├── api.js
+│       └── index.css
+├── requirements.txt
+└── README.md
+```
+Copy each file to the corresponding path and you're ready to run!
